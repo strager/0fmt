@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 pub struct FormatResult {
     ws_notes: Vec<FormatWSNote>,
 }
@@ -21,6 +23,7 @@ pub enum WSKind {
 
 pub const ZERO_PADDED_BYTES_PADDING_SIZE: usize = 1;
 /// Invariant: self.0[(self.0.len() - ZERO_PADDED_BYTES_PADDING_SIZE)..].iter().all(|x: &u8| *x == 0)
+#[derive(Clone, Copy)]
 pub struct ZeroPaddedBytesRef<'a>(&'a [u8]);
 impl<'a> ZeroPaddedBytesRef<'a> {
     fn new_checked(bytes: &'a [u8]) -> ZeroPaddedBytesRef<'a> {
@@ -39,6 +42,10 @@ impl<'a> ZeroPaddedBytesRef<'a> {
     fn len(&self) -> SourceFileOffset {
         return self.0.len() - ZERO_PADDED_BYTES_PADDING_SIZE;
     }
+
+    fn bytes(&self) -> &[u8] {
+        return &self.0[..self.len()];
+    }
 }
 impl<'a> std::ops::Index<SourceFileOffset> for ZeroPaddedBytesRef<'a> {
     type Output = u8;
@@ -46,15 +53,57 @@ impl<'a> std::ops::Index<SourceFileOffset> for ZeroPaddedBytesRef<'a> {
         return &self.0[index as usize];
     }
 }
+impl std::fmt::Display for ZeroPaddedBytesRef<'_> {
+    /// Display bytes as UTF-8, writing invalid sequences as "[byte XX]".
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for utf8_chunk in self.bytes().utf8_chunks() {
+            f.write_str(utf8_chunk.valid())?;
+            for byte in utf8_chunk.invalid() {
+                write!(f, "[byte {:02x}]", byte)?;
+            }
+        }
+        return Ok(());
+    }
+}
+impl serde::Serialize for ZeroPaddedBytesRef<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match std::str::from_utf8(self.bytes()) {
+            Ok(s) => {
+                // Common case. Avoid copying self.bytes().
+                return serializer.serialize_str(s);
+            }
+            Err(_) => {
+                // Format using std::fmt::Display.
+                return serializer.collect_str(self);
+            }
+        }
+    }
+}
+
+/// Like ZeroPaddedBytesRef but owning. Used for testing.
+pub struct ZeroPaddedBytesBuffer(Vec<u8>);
+
+impl ZeroPaddedBytesBuffer {
+    pub fn from_slice(source: &[u8]) -> ZeroPaddedBytesBuffer {
+        let mut vec: Vec<u8> = source.to_vec();
+        for _ in 0..ZERO_PADDED_BYTES_PADDING_SIZE {
+            vec.push(0);
+        }
+        return ZeroPaddedBytesBuffer(vec);
+    }
+
+    pub fn as_ref(&self) -> ZeroPaddedBytesRef<'_> {
+        return ZeroPaddedBytesRef::new_checked(&self.0);
+    }
+}
 
 // TODO(strager): Only allow in testing.
 pub fn parse_html(source: &[u8]) -> FormatResult {
-    // TODO(strager): This is quite inefficient.
-    let mut source: Vec<u8> = source.to_vec();
-    for _ in 0..ZERO_PADDED_BYTES_PADDING_SIZE {
-        source.push(0);
-    }
-    return parse_html_zpb(ZeroPaddedBytesRef::new_checked(&source[..]));
+    let source = ZeroPaddedBytesBuffer::from_slice(source);
+    return parse_html_zpb(source.as_ref());
 }
 
 pub fn parse_html_zpb<'a>(source: ZeroPaddedBytesRef<'a>) -> FormatResult {
@@ -237,47 +286,130 @@ impl<'a> HTMLParser<'a> {
     }
 }
 
+/// Runs parse_html($source) then compares its result to $expected_snapshot.
+///
+/// $source must be a &[u8].
+///
+/// $expected_snapshot is managed by 'cargo insta'. $expected_snapshot must be a
+/// string literal prefixed with '@' so it is found by the 'cargo insta' tool.
+/// The snapshot!() call is mandatory to improve code formatting, but there is
+/// actually no macro called "snapshot".
+///
+/// Example:
+/// ```rust
+/// assert_parse_html!(b"<p ></p >", snapshot!(@r###"
+///   <p ></p >
+///          ^ NoWS
+///       ` Indent 0
+///       ` Indent 1
+///     ^ NoWS
+///   ` Indent 0
+/// "###));
+/// ```
+macro_rules! assert_parse_html {
+    ($source: literal, snapshot!(@ $expected_snapshot: literal) $(,)?) => {
+        {
+            // TODO(strager): Use concat_bytes!() instead (if it compiles quickly).
+            let source_buf: ZeroPaddedBytesBuffer = ZeroPaddedBytesBuffer::from_slice($source);
+            let source_zpb: ZeroPaddedBytesRef = source_buf.as_ref();
+            with_insta_parse_test_settings(source_zpb, &|| {
+                insta::assert_snapshot!(annotate_ws_notes(source_zpb, &parse_html_zpb(source_zpb).ws_notes), @ $expected_snapshot);
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parse_p_tag() {
-        let p: FormatResult = parse_html(b"<p ></p >");
-        assert_eq!(
-            p.ws_notes,
-            vec![
-                FormatWSNote {
-                    // <p ></p >
-                    // `
-                    range: (0, 0),
-                    kind: WSKind::IndentIfNewLine { level: 0 },
-                },
-                FormatWSNote {
-                    // <p ></p >
-                    //   ^
-                    range: (2, 3),
-                    kind: WSKind::NoWhitespace,
-                },
-                FormatWSNote {
-                    // <p ></p >
-                    //     `
-                    range: (4, 4),
-                    kind: WSKind::IndentIfNewLine { level: 1 },
-                },
-                FormatWSNote {
-                    // <p ></p >
-                    //     `
-                    range: (4, 4),
-                    kind: WSKind::IndentIfNewLine { level: 0 },
-                },
-                FormatWSNote {
-                    // <p ></p >
-                    //        ^
-                    range: (7, 8),
-                    kind: WSKind::NoWhitespace,
-                },
-            ]
+        assert_parse_html!(
+            b"<p ></p  >",
+            snapshot!(@r###"
+            <p ></p  >
+                   ^^ NoWS
+                ` Indent 0
+                ` Indent 1
+              ^ NoWS
+            ` Indent 0
+            "###),
         );
+    }
+
+    #[test]
+    fn serialize_zero_padded_bytes_ref_with_valid_utf8() {
+        serde_test::assert_ser_tokens(
+            &ZeroPaddedBytesRef::new_checked(b"hello world\0"),
+            &[serde_test::Token::Str("hello world")],
+        );
+    }
+
+    #[test]
+    fn serialize_zero_padded_bytes_ref_with_invalid_utf8() {
+        serde_test::assert_ser_tokens(
+            &ZeroPaddedBytesRef::new_checked(b"hello\xff\xfeworld\0"),
+            &[serde_test::Token::Str("hello[byte ff][byte fe]world")],
+        );
+    }
+
+    /// Improves Insta output by applying settings. Calls insta::Settings::bind() with f.
+    ///
+    /// This function exists to reduce code generation bloat in macros.
+    fn with_insta_parse_test_settings(source: ZeroPaddedBytesRef, f: &dyn Fn()) {
+        let mut insta_settings: insta::Settings = insta::Settings::clone_current();
+        insta_settings.set_omit_expression(true);
+        insta_settings.set_info(&SourceSnapshotInfo { source });
+        insta_settings.bind(|| {
+            f();
+        });
+    }
+
+    /// Used with insta::Settings::set_info() to improve Insta output.
+    #[derive(serde::Serialize)]
+    struct SourceSnapshotInfo<'a> {
+        source: ZeroPaddedBytesRef<'a>,
+    }
+
+    /// Pretty-print notes below input using ASCII art markers.
+    ///
+    /// Example output:
+    /// ```
+    /// <p ></p   >
+    ///        ^^^ NoWS
+    ///     ` Indent 0
+    ///     ` Indent 1
+    ///   ^ NoWS
+    /// ` Indent 0
+    /// ```
+    ///
+    /// Notes are printed in reverse order.
+    fn annotate_ws_notes(input: ZeroPaddedBytesRef, notes: &[FormatWSNote]) -> String {
+        let mut result: String = String::new();
+        write!(result, "{}", input).expect("String appending should not fail");
+        for note/*: &FormatWSNote*/ in notes.iter().rev() {
+            result.push('\n');
+            let (start, end): (SourceFileOffset, SourceFileOffset) = note.range;
+            for _ in 0..start {
+                result.push(' ');
+            }
+            if start == end {
+                result.push('`');
+            } else {
+                for _ in start..end {
+                    result.push('^');
+                }
+            }
+            result.push(' ');
+            match note.kind {
+                WSKind::NoWhitespace => result.push_str("NoWS"),
+                WSKind::IndentIfNewLine { level } => {
+                    result.push_str("Indent ");
+                    result.push_str(&level.to_string());
+                }
+            }
+        }
+        return result;
     }
 }

@@ -5,6 +5,11 @@ edition = "2024"
 
 [dependencies]
 
+[dev-dependencies]
+insta = { version = "1", features = ["colors", "serde"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_test = "1"
+
 [[bin]]
 name = "0fmt"
 path = "src/main.rs"
