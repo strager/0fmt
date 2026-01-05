@@ -7,7 +7,7 @@ pub struct FormatResult {
 pub type SourceFileOffset = usize;
 
 /// (begin, end) range. begin is inclusive; end is exclusive.
-pub type SourceFileRange = (SourceFileOffset, SourceFileOffset);
+pub type SourceFileRange = std::ops::Range<SourceFileOffset>;
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct FormatWSNote {
@@ -178,7 +178,7 @@ impl<'a> HTMLParser<'a> {
                             self.is_close_tag = Some(false);
                             if let Some(tag_start_offset) = self.tag_start_offset {
                                 self.ws_notes.push(FormatWSNote {
-                                    range: (tag_start_offset, tag_start_offset),
+                                    range: tag_start_offset..tag_start_offset,
                                     kind: WSKind::IndentIfNewLine {
                                         level: self.element_level,
                                     },
@@ -205,7 +205,7 @@ impl<'a> HTMLParser<'a> {
                         self.state = self.parse_tag_name();
                         if let Some(tag_start_offset) = self.tag_start_offset {
                             self.ws_notes.push(FormatWSNote {
-                                range: (tag_start_offset, tag_start_offset),
+                                range: tag_start_offset..tag_start_offset,
                                 kind: WSKind::IndentIfNewLine {
                                     level: self.element_level - 1,
                                 },
@@ -237,7 +237,7 @@ impl<'a> HTMLParser<'a> {
                             self.element_level += 1;
                             if self.is_close_tag == Some(false) {
                                 self.ws_notes.push(FormatWSNote {
-                                    range: (self.source_offset, self.source_offset),
+                                    range: self.source_offset..self.source_offset,
                                     kind: WSKind::IndentIfNewLine {
                                         level: self.element_level,
                                     },
@@ -282,7 +282,7 @@ impl<'a> HTMLParser<'a> {
             }
         }
         let end_offset: SourceFileOffset = self.source_offset;
-        return (begin_offset, end_offset);
+        return begin_offset..end_offset;
     }
 }
 
@@ -390,14 +390,13 @@ mod tests {
         write!(result, "{}", input).expect("String appending should not fail");
         for note/*: &FormatWSNote*/ in notes.iter().rev() {
             result.push('\n');
-            let (start, end): (SourceFileOffset, SourceFileOffset) = note.range;
-            for _ in 0..start {
+            for _ in 0..note.range.start {
                 result.push(' ');
             }
-            if start == end {
+            if note.range.start == note.range.end {
                 result.push('`');
             } else {
-                for _ in start..end {
+                for _ in note.range.start..note.range.end {
                     result.push('^');
                 }
             }
