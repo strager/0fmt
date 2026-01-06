@@ -65,6 +65,7 @@ impl std::fmt::Display for ZeroPaddedBytesRef<'_> {
         return Ok(());
     }
 }
+#[cfg(test)]
 impl serde::Serialize for ZeroPaddedBytesRef<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -306,6 +307,7 @@ impl<'a> HTMLParser<'a> {
 ///   ` Indent 0
 /// "###));
 /// ```
+#[cfg(test)]
 macro_rules! assert_parse_html {
     ($source: literal, snapshot!(@ $expected_snapshot: literal) $(,)?) => {
         {
